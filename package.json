@@ -1,0 +1,9 @@
+{
+  "name": "budget-calendar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A personal budget tracker built around a monthly calendar; installable, syncs through a private GitHub repo.",
+  "type": "module",
+  "scripts": { "test": "node --test" },
+  "license": "UNLICENSED"
+}
