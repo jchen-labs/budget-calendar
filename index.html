@@ -2,7 +2,6 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Budget calendar</title>
-<meta name="claude:search" content="A personal budget tracker built around a monthly calendar. Log expenses, income and transfers by category, set up recurring payments, plan events with the people you went with and attach payments to them, and track budgets, savings goals, splits, who owes you, cash flow and account balances. Looks like a clean mobile money-manager app with blue income, red spending and a red add button.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -181,6 +180,10 @@ legend{font-size:14px;font-weight:500;padding:0 6px}
 <div class="sheet" id="sheet" hidden><div class="panel" id="panel" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast" hidden role="status"></div>
 <datalist id="plist"></datalist>
+<script src="vendor/app-sync/merge.js"></script>
+<script src="vendor/app-sync/github-store.js"></script>
+<script src="vendor/app-sync/engine.js"></script>
+<script src="budget-adapter.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -226,16 +229,19 @@ const byDate=(a,b)=>a.date.localeCompare(b.date)||(a.created||0)-(b.created||0);
 const txIn=(a,b)=>Object.values(S.tx).filter(t=>t.date>=a&&t.date<=b);
 const totals=ts=>{let i=0,e=0;for(const t of ts){if(t.type==='income')i+=+t.amount;else if(t.type==='expense')e+=+t.amount}return{i,e}};
 
-let db=null,me=null,ready=false,cloudFailed=false,localLeft=null,rq=0;
-const LS='budgetcal.v1';
+let rq=0;
+const LS='budgetcal.v1',LT='budgetcal.tomb.v1';
+const T={};COLLS.forEach(c=>T[c]={});
 const clean=o=>JSON.parse(JSON.stringify(o));
 const later=()=>{if(!rq)rq=requestAnimationFrame(()=>{rq=0;paint()})};
-const P=c=>`data/users/${me}/lists/${c}`;
-function saveLocal(){if(db)return;try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}}
-function failSave(){toast("Couldn't save that change. Check your connection.")}
-function write(c,o){o=clean(o);S[c][o.id]=o;if(db)db.collection(P(c)).doc(o.id).set(o).catch(failSave)}
-function put(c,o){if(DEF[c]&&!Object.keys(S[c]).length)DEF[c].forEach(d=>{if(d.id!==o.id)write(c,d)});write(c,o);saveLocal();later()}
-function drop(c,id){if(DEF[c]&&!Object.keys(S[c]).length)DEF[c].forEach(d=>{if(d.id!==id)write(c,d)});delete S[c][id];if(db)db.collection(P(c)).doc(id).delete().catch(failSave);saveLocal();later()}
+function saveLocal(){try{localStorage.setItem(LS,JSON.stringify(S));localStorage.setItem(LT,JSON.stringify(T))}catch(e){}}
+function write(c,o){o=clean(o);o.updated=Date.now();S[c][o.id]=o;delete T[c][o.id];sync.markDirty(c,o.id)}
+function put(c,o){if(DEF[c]&&!Object.keys(S[c]).length)DEF[c].forEach(d=>{if(d.id!==o.id)write(c,d)});write(c,o);saveLocal();later();sync.scheduleSync()}
+function drop(c,id){if(DEF[c]&&!Object.keys(S[c]).length)DEF[c].forEach(d=>{if(d.id!==id)write(c,d)});delete S[c][id];T[c][id]=Date.now();sync.markDirty(c,id);saveLocal();later();sync.scheduleSync()}
+function applyDoc(doc){const r=BudgetAdapter.fromDoc(doc,COLLS);for(const c of COLLS){S[c]=r.S[c];T[c]=r.T[c]}saveLocal();later()}
+const sync=AppSync.createSyncEngine({app:'budget-calendar',label:'budget',path:'budget-calendar/data.json',conflictsPath:'budget-calendar/conflicts.json',
+ getStore:()=>{const c=AppSync.loadConfig(localStorage);return c.token&&c.repo?AppSync.createGitHubStore({token:c.token,repo:c.repo}):null},
+ getLocalDoc:()=>BudgetAdapter.toDoc(S,T,COLLS),applyDoc,storage:localStorage,device:()=>AppSync.loadConfig(localStorage).device||'device'});
 function personId(name){name=name.trim();const f=Object.values(S.people).find(p=>p.name.toLowerCase()===name.toLowerCase());if(f)return f.id;const p={id:nid(),name};put('people',p);return p.id}
 
 /* ---------- recurring ---------- */
@@ -243,7 +249,7 @@ function nth(r,k){const s=parse(r.start);if(r.freq==='weekly')s.setDate(s.getDat
 function occ(r,from,to){const out=[],end=r.end&&r.end<to?r.end:to;if(!r.start||r.start>end)return out;let k=0;if(from>r.start&&(r.freq==='weekly'||r.freq==='biweekly')){const step=r.freq==='weekly'?7:14;k=Math.max(0,Math.floor((parse(from)-parse(r.start))/864e5/step)-1)}for(;k<6000;k++){const d=nth(r,k);if(d>end)break;if(d>=from)out.push(d)}return out}
 const rid=(r,d)=>`r_${r.id}_${d}`;
 const fromRule=(r,d)=>({id:rid(r,d),type:r.type,amount:+r.amount,date:d,cat:r.cat,acct:r.acct,to:r.to||'',note:r.note||'',tags:r.tags||[],recId:r.id,eventId:'',splits:[],owed:[],created:Date.now(),sample:r.sample||undefined});
-function autopost(){const t=todayS();for(const r of Object.values(S.rec)){if(!r.auto)continue;const from=r.lastPosted?ymd(addDays(parse(r.lastPosted),1)):r.start;const ds=occ(r,from,t).filter(d=>!(r.skips||[]).includes(d));if(!ds.length)continue;for(const d of ds)if(!S.tx[rid(r,d)])put('tx',fromRule(r,d));put('rec',{...r,lastPosted:ds[ds.length-1]})}}
+function autopost(){const t=todayS();for(const r of Object.values(S.rec)){if(!r.auto)continue;const from=r.lastPosted?ymd(addDays(parse(r.lastPosted),1)):r.start;const ds=occ(r,from,t).filter(d=>!(r.skips||[]).includes(d));if(!ds.length)continue;for(const d of ds)if(!S.tx[rid(r,d)]&&!T.tx?.[rid(r,d)])put('tx',fromRule(r,d));put('rec',{...r,lastPosted:ds[ds.length-1]})}}
 function sched(from,to){const out=[],t=todayS();for(const r of Object.values(S.rec))for(const d of occ(r,from,to)){if((r.skips||[]).includes(d)||S.tx[rid(r,d)])continue;if(r.auto&&(d<=(r.lastPosted||'')||d<=t))continue;out.push({r,d})}return out}
 const nextOcc=r=>occ(r,todayS(),ymd(addDays(new Date(),800))).find(d=>!(r.skips||[]).includes(d));
 
@@ -328,10 +334,9 @@ V.reports=()=>{const[a,b]=monthRange(cur);let h='';const ms=[];for(let k=5;k>=0;
 
 function paint(){const[a,b]=monthRange(cur);$('#mlbl').textContent=MON[cur.getMonth()]+' '+cur.getFullYear();const tt=totals(txIn(a,b).filter(mt));$('#si').textContent=money(tt.i);$('#se').textContent=money(tt.e);$('#st').textContent=money(tt.i-tt.e);
  document.querySelectorAll('.nav a').forEach(x=>x.dataset.v===view?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
- let top='';if(db&&!ready)top=`<div class="banner">${cloudFailed?"Couldn't reach your saved data yet. Still trying…":'Loading your data…'}</div>`;
- if(localLeft)top+=`<div class="banner"><span>You have data saved in this browser from before. Move it into your account?</span><button class="btn sm" data-act="move">Move it</button></div>`;
+ let top='';
  const pd=$('#plist');pd.innerHTML=Object.values(S.people).map(p=>`<option value="${esc(p.name)}">`).join('');
- $('#view').innerHTML=top+(db&&!ready?'':V[view]())+(db?'':'<p class="note">Saved in this browser only. Use Settings → Copy backup now and then.</p>')}
+ $('#view').innerHTML=top+V[view]()+'<p class="note">Saved in this browser only. Use Settings → Copy backup now and then.</p>'}
 
 /* ---------- sheets ---------- */
 let back=null,D=null,E=null,catTouched=false,undoBuf=null,toastT=0;
@@ -435,7 +440,7 @@ function openSettings(){back=openSettings;const bal=balances(),hasSample=COLLS.s
  <h3 class="sh">Accounts <button class="btn sm" data-act="acct" data-id="">Add</button></h3>${list('accounts').map(a=>`<button class="row r2" data-act="acct" data-id="${esc(a.id)}"><span class="t">${esc(a.name)}</span><span class="a ${(bal[a.id]||0)<0?'out':''}">${money(bal[a.id]||0)}</span></button>`).join('')}
  <h3 class="sh">Categories <button class="btn sm" data-act="cat" data-id="">Add</button></h3>${list('categories').map(c=>`<button class="row r2" data-act="cat" data-id="${esc(c.id)}"><span><i class="dot" style="background:${esc(c.color)}"></i> ${esc(c.name)}</span><span class="s">${c.kind}</span></button>`).join('')}
  <h3 class="sh">Auto-categorize rules <button class="btn sm" data-act="rule" data-id="">Add</button></h3><p class="s">When a note contains the text, the category (and a tag) fill in for you.</p>${Object.values(S.rules).map(r=>`<button class="row r2" data-act="rule" data-id="${esc(r.id)}"><span>Note contains “${esc(r.match)}”</span><span class="s">→ ${esc(catName(r.cat))}${r.tag?' #'+esc(r.tag):''}</span></button>`).join('')||'<p class="s">No rules yet.</p>'}
- <h3 class="sh">Data</h3><p class="s">${db?'Saved to your Claude account, private to you, on every device you use.':'Saved in this browser only. Copy a backup now and then.'}</p>
+ <h3 class="sh">Data</h3><p class="s">Saved in this browser only. Copy a backup now and then.</p>
  <div class="acts" style="margin-top:6px"><button class="btn" data-act="export">Copy backup</button><button class="btn" data-act="importform">Import backup</button>${hasSample?'<button class="btn" data-act="unsample">Remove sample data</button>':''}</div><div id="io"></div>`)}
 function openAcct(a){a=a||{id:nid(),name:'',opening:0,_new:true};sheet(`<form data-form="acct" data-id="${esc(a.id)}" novalidate><div class="ph"><h2>${a._new?'New account':'Edit account'}</h2>${X}</div><label class="f">Name<input name="name" value="${esc(a.name)}" placeholder="Savings, Venmo…"></label><label class="f">Opening balance (negative for a card balance you owe)<input name="opening" inputmode="decimal" value="${esc(a.opening)}"></label><p class="err" id="ferr"></p><div class="acts"><button class="btn pri">Save</button>${a._new?'':`<button type="button" class="btn" data-act="delacct" data-id="${esc(a.id)}">Delete</button>`}</div></form>`)}
 function openCat(c){c=c||{id:nid(),name:'',kind:'expense',color:PAL[list('categories').length%PAL.length],_new:true};sheet(`<form data-form="cat" data-id="${esc(c.id)}" novalidate><div class="ph"><h2>${c._new?'New category':'Edit category'}</h2>${X}</div><label class="f">Name<input name="name" value="${esc(c.name)}"></label><label class="f">Type<select name="kind"><option value="expense" ${c.kind==='expense'?'selected':''}>Expense</option><option value="income" ${c.kind==='income'?'selected':''}>Income</option></select></label><div class="sw">${PAL.map(x=>`<label><input type="radio" name="color" value="${x}" ${x===c.color?'checked':''} aria-label="Colour"><i style="background:${x}"></i></label>`).join('')}</div><p class="err" id="ferr"></p><div class="acts"><button class="btn pri">Save</button>${c._new?'':`<button type="button" class="btn" data-act="delcat" data-id="${esc(c.id)}">Delete</button>`}</div></form>`)}
@@ -445,7 +450,6 @@ function unSample(){for(const c of COLLS)for(const x of Object.values(S[c]))if(x
 
 /* ---------- events ---------- */
 document.addEventListener('click',e=>{if(e.target.id==='sheet')return shut();const b=e.target.closest('[data-act]');if(!b)return;if(!b.closest('#panel'))back=null;const a=b.dataset.act,id=b.dataset.id,d=b.dataset.d,f=b.closest('form');
- const blocked=db&&!ready&&!['close','search','prev','next','thismonth','settings'].includes(a);if(blocked)return toast('Still loading your data…');
  switch(a){
  case 'close':shut();break;
  case 'prev':cur=monthAdd(cur,-1);paint();break;case 'next':cur=monthAdd(cur,1);paint();break;case 'thismonth':cur=monthAdd(new Date(),0);paint();break;
@@ -486,7 +490,6 @@ document.addEventListener('click',e=>{if(e.target.id==='sheet')return shut();con
  case 'export':{const txt=JSON.stringify({app:'budget-calendar',v:1,...S});navigator.clipboard?.writeText(txt).then(()=>toast('Backup copied. Paste it somewhere safe.'),()=>{$('#io').innerHTML=`<label class="f">Copy this backup<textarea rows="5" readonly>${esc(txt)}</textarea></label>`;$('#io textarea').select()})??($('#io').innerHTML=`<label class="f">Copy this backup<textarea rows="5" readonly>${esc(txt)}</textarea></label>`);break}
  case 'importform':$('#io').innerHTML=`<form data-form="import"><label class="f">Paste a backup<textarea name="json" rows="5"></textarea></label><p class="s">Items are merged in; ones with the same id are replaced.</p><p class="err" id="ferr"></p><div class="acts"><button class="btn pri">Import</button></div></form>`;break;
  case 'unsample':unSample();openSettings();break;
- case 'move':{const L=localLeft;localLeft=null;for(const c of COLLS)for(const x of Object.values(L[c]||{}))put(c,x);try{localStorage.removeItem(LS)}catch(err){}toast('Moved into your account');autopost();break}
  case 'undo':{if(undoBuf)undoBuf.forEach(([c,o])=>o&&put(c,o));undoBuf=null;$('#toast').hidden=true;if(back&&!$('#sheet').hidden)back();break}
  }});
 document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,k=f.dataset.form,v=n=>f.elements[n]?.value??'';
@@ -511,15 +514,13 @@ function route(){const h=location.hash.slice(1);view=VIEWS.includes(h)?h:'calend
 addEventListener('hashchange',route);
 
 /* ---------- start ---------- */
-try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j)COLLS.forEach(c=>S[c]=j[c]||{})}catch(e){}
-ready=true;autopost();route();
-(async()=>{if(!window.claude?.use)return;try{const d=await claude.use('db');if(!d)return;const u=await claude.use('user');const id=u&&await u.id();if(!id)return;
- let local=null;try{local=JSON.parse(localStorage.getItem(LS)||'null')}catch(e){}
- db=d;me=id;ready=false;cloudFailed=false;COLLS.forEach(c=>S[c]={});paint();
- const got=new Set(),tm=setTimeout(()=>{if(!ready){cloudFailed=true;later()}},10000);
- COLLS.forEach(c=>db.collection(P(c)).onSnapshot(snap=>{const o={};snap.docs.forEach(x=>{o[x.id]={...x.data(),id:x.id}});S[c]=o;if(!snap.metadata?.fromCache)got.add(c);
-  if(!ready&&got.size===COLLS.length){ready=true;clearTimeout(tm);cloudFailed=false;if(local&&COLLS.some(k=>Object.keys(local[k]||{}).length)&&COLLS.every(k=>!Object.keys(S[k]).length))localLeft=local;autopost()}later()},()=>{cloudFailed=true;later()}))
-}catch(e){}})();
+(async()=>{
+ try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j)COLLS.forEach(c=>S[c]=j[c]||{})}catch(e){}
+ try{const k=JSON.parse(localStorage.getItem(LT)||'null');if(k)COLLS.forEach(c=>T[c]=k[c]||{})}catch(e){}
+ route();AppSync.requestPersistence();
+ if(sync.status().configured)await sync.syncNow('open');
+ autopost();AppSync.attachLifecycle(sync);
+})();
 }
 </script>
 </body></html>
