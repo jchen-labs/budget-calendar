@@ -241,7 +241,13 @@ function drop(c,id){if(DEF[c]&&!Object.keys(S[c]).length)DEF[c].forEach(d=>{if(d
 function applyDoc(doc){const r=BudgetAdapter.fromDoc(doc,COLLS);for(const c of COLLS){S[c]=r.S[c];T[c]=r.T[c]}saveLocal();later()}
 const sync=AppSync.createSyncEngine({app:'budget-calendar',label:'budget',path:'budget-calendar/data.json',conflictsPath:'budget-calendar/conflicts.json',
  getStore:()=>{const c=AppSync.loadConfig(localStorage);return c.token&&c.repo?AppSync.createGitHubStore({token:c.token,repo:c.repo}):null},
- getLocalDoc:()=>BudgetAdapter.toDoc(S,T,COLLS),applyDoc,storage:localStorage,device:()=>AppSync.loadConfig(localStorage).device||'device'});
+ getLocalDoc:()=>BudgetAdapter.toDoc(S,T,COLLS),applyDoc,storage:localStorage,device:()=>AppSync.loadConfig(localStorage).device||'device',
+ onStatus:st=>{const el=$('#syncstat');if(el)el.textContent=syncText(st);later()}});
+function syncText(st){if(!st.configured)return'Not set up';const t=st.lastSync,m=t==null?0:Math.floor((Date.now()-t)/6e4);
+ return`Last synced ${t==null?'never':m<1?'just now':m<60?m+' min ago':new Date(t).toLocaleString()} · ${st.pending} waiting${st.lastError?' · Error: '+st.lastError:''}`}
+// Trimmed Sync form values, or null after showing the repo error. Saving with token and repo both blank turns Sync off.
+function syncForm(f,saving){const v=n=>f.elements[n].value.trim(),r={token:v('token'),repo:v('repo'),device:v('device')},e=$('#syncerr');
+ if((!saving||r.token||r.repo)&&!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(r.repo)){e.textContent='Repo must look like owner/app-data.';return null}e.textContent='';return r}
 function personId(name){name=name.trim();const f=Object.values(S.people).find(p=>p.name.toLowerCase()===name.toLowerCase());if(f)return f.id;const p={id:nid(),name};put('people',p);return p.id}
 
 /* ---------- recurring ---------- */
@@ -334,9 +340,12 @@ V.reports=()=>{const[a,b]=monthRange(cur);let h='';const ms=[];for(let k=5;k>=0;
 
 function paint(){const[a,b]=monthRange(cur);$('#mlbl').textContent=MON[cur.getMonth()]+' '+cur.getFullYear();const tt=totals(txIn(a,b).filter(mt));$('#si').textContent=money(tt.i);$('#se').textContent=money(tt.e);$('#st').textContent=money(tt.i-tt.e);
  document.querySelectorAll('.nav a').forEach(x=>x.dataset.v===view?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
- let top='';
+ let top='';const st=sync.status();
+ if(st.configured&&st.warning==='auth')top+='<div class="banner"><span>Sync stopped: GitHub rejected the token. Your changes are saved on this device only.</span><button class="btn sm" data-act="settings">Open Settings</button></div>';
+ else if(st.configured&&st.warning==='stale')top+=`<div class="banner"><span>Not synced in 3 days. ${st.pending} change(s) are saved on this device only.</span><button class="btn sm" data-act="syncnow">Sync now</button></div>`;
+ if(st.conflicts>0)top+=`<div class="banner"><span>${st.conflicts} edit(s) were replaced during sync. The replaced versions are in app-data → budget-calendar/conflicts.json.</span><button class="btn sm" data-act="conflictsok">Dismiss</button></div>`;
  const pd=$('#plist');pd.innerHTML=Object.values(S.people).map(p=>`<option value="${esc(p.name)}">`).join('');
- $('#view').innerHTML=top+V[view]()+'<p class="note">Saved in this browser only. Use Settings → Copy backup now and then.</p>'}
+ $('#view').innerHTML=top+V[view]()+(st.configured?'':'<p class="note">Saved in this browser only. Set up Sync in Settings.</p>')}
 
 /* ---------- sheets ---------- */
 let back=null,D=null,E=null,catTouched=false,undoBuf=null,toastT=0;
@@ -435,12 +444,13 @@ function openBudgets(){const cats=list('categories').filter(c=>c.kind==='expense
 function saveBudgets(f){for(const c of list('categories').filter(c=>c.kind==='expense')){const a=num(f.elements['b_'+c.id]?.value),ro=!!f.elements['r_'+c.id]?.checked,b=S.budgets[c.id];
  if(a>0){if(!b||b.amount!==a||!!b.rollover!==ro)put('budgets',{id:c.id,amount:a,rollover:ro,since:b?.since||mKey(cur)})}else if(b)drop('budgets',c.id)}toast('Budgets saved');shut()}
 
-function openSettings(){back=openSettings;const bal=balances(),hasSample=COLLS.some(c=>Object.values(S[c]).some(x=>x.sample));
+function openSettings(){back=openSettings;const bal=balances(),cfg=AppSync.loadConfig(localStorage),hasSample=COLLS.some(c=>Object.values(S[c]).some(x=>x.sample));
  sheet(`<div class="ph"><h2>Settings</h2>${X}</div>
  <h3 class="sh">Accounts <button class="btn sm" data-act="acct" data-id="">Add</button></h3>${list('accounts').map(a=>`<button class="row r2" data-act="acct" data-id="${esc(a.id)}"><span class="t">${esc(a.name)}</span><span class="a ${(bal[a.id]||0)<0?'out':''}">${money(bal[a.id]||0)}</span></button>`).join('')}
  <h3 class="sh">Categories <button class="btn sm" data-act="cat" data-id="">Add</button></h3>${list('categories').map(c=>`<button class="row r2" data-act="cat" data-id="${esc(c.id)}"><span><i class="dot" style="background:${esc(c.color)}"></i> ${esc(c.name)}</span><span class="s">${c.kind}</span></button>`).join('')}
  <h3 class="sh">Auto-categorize rules <button class="btn sm" data-act="rule" data-id="">Add</button></h3><p class="s">When a note contains the text, the category (and a tag) fill in for you.</p>${Object.values(S.rules).map(r=>`<button class="row r2" data-act="rule" data-id="${esc(r.id)}"><span>Note contains “${esc(r.match)}”</span><span class="s">→ ${esc(catName(r.cat))}${r.tag?' #'+esc(r.tag):''}</span></button>`).join('')||'<p class="s">No rules yet.</p>'}
- <h3 class="sh">Data</h3><p class="s">Saved in this browser only. Copy a backup now and then.</p>
+ <h3 class="sh">Sync</h3><form data-form="sync" novalidate><label class="f">GitHub token<input name="token" type="password" autocomplete="off" value="${esc(cfg.token)}"></label><label class="f">Data repo<input name="repo" value="${esc(cfg.repo)}" placeholder="owner/app-data" autocapitalize="off" spellcheck="false"></label><label class="f">This device<input name="device" value="${esc(cfg.device)}" placeholder="phone or pc" autocapitalize="off"></label><p class="err" id="syncerr"></p><div class="acts"><button class="btn pri">Save</button><button type="button" class="btn" data-act="synctest">Test connection</button><button type="button" class="btn" data-act="syncnow">Sync now</button></div><p class="s" id="syncstat">${esc(syncText(sync.status()))}</p></form>
+ <h3 class="sh">Data</h3><p class="s">Synced to your private GitHub repo when Sync is set up.</p>
  <div class="acts" style="margin-top:6px"><button class="btn" data-act="export">Copy backup</button><button class="btn" data-act="importform">Import backup</button>${hasSample?'<button class="btn" data-act="unsample">Remove sample data</button>':''}</div><div id="io"></div>`)}
 function openAcct(a){a=a||{id:nid(),name:'',opening:0,_new:true};sheet(`<form data-form="acct" data-id="${esc(a.id)}" novalidate><div class="ph"><h2>${a._new?'New account':'Edit account'}</h2>${X}</div><label class="f">Name<input name="name" value="${esc(a.name)}" placeholder="Savings, Venmo…"></label><label class="f">Opening balance (negative for a card balance you owe)<input name="opening" inputmode="decimal" value="${esc(a.opening)}"></label><p class="err" id="ferr"></p><div class="acts"><button class="btn pri">Save</button>${a._new?'':`<button type="button" class="btn" data-act="delacct" data-id="${esc(a.id)}">Delete</button>`}</div></form>`)}
 function openCat(c){c=c||{id:nid(),name:'',kind:'expense',color:PAL[list('categories').length%PAL.length],_new:true};sheet(`<form data-form="cat" data-id="${esc(c.id)}" novalidate><div class="ph"><h2>${c._new?'New category':'Edit category'}</h2>${X}</div><label class="f">Name<input name="name" value="${esc(c.name)}"></label><label class="f">Type<select name="kind"><option value="expense" ${c.kind==='expense'?'selected':''}>Expense</option><option value="income" ${c.kind==='income'?'selected':''}>Income</option></select></label><div class="sw">${PAL.map(x=>`<label><input type="radio" name="color" value="${x}" ${x===c.color?'checked':''} aria-label="Colour"><i style="background:${x}"></i></label>`).join('')}</div><p class="err" id="ferr"></p><div class="acts"><button class="btn pri">Save</button>${c._new?'':`<button type="button" class="btn" data-act="delcat" data-id="${esc(c.id)}">Delete</button>`}</div></form>`)}
@@ -455,6 +465,9 @@ document.addEventListener('click',e=>{if(e.target.id==='sheet')return shut();con
  case 'prev':cur=monthAdd(cur,-1);paint();break;case 'next':cur=monthAdd(cur,1);paint();break;case 'thismonth':cur=monthAdd(new Date(),0);paint();break;
  case 'search':{const sb=$('#sbox');sb.hidden=!sb.hidden;if(!sb.hidden)$('#q').focus();else{$('#q').value='';q='';paint()}break}
  case 'settings':openSettings();break;
+ case 'synctest':{const r=syncForm(f,false);if(!r)break;$('#syncstat').textContent='Testing…';AppSync.createGitHubStore({token:r.token,repo:r.repo}).testAccess().then(x=>x.ok?'Connected':x.reason,err=>err.message).then(m=>{const el=$('#syncstat');if(el)el.textContent=m});break}
+ case 'syncnow':sync.syncNow('manual');break;
+ case 'conflictsok':sync.clearConflictNotice();paint();break;
  case 'day':openDay(d);break;
  case 'newtx':openTx(null,{date:d,eventId:b.dataset.ev||''});if(b.dataset.type){D.type=b.dataset.type;drawTx()}break;
  case 'newrec':back=null;openTx(null,{freq:'monthly'});break;
@@ -493,6 +506,7 @@ document.addEventListener('click',e=>{if(e.target.id==='sheet')return shut();con
  case 'undo':{if(undoBuf)undoBuf.forEach(([c,o])=>o&&put(c,o));undoBuf=null;$('#toast').hidden=true;if(back&&!$('#sheet').hidden)back();break}
  }});
 document.addEventListener('submit',e=>{e.preventDefault();const f=e.target,k=f.dataset.form,v=n=>f.elements[n]?.value??'';
+ if(k==='sync'){const r=syncForm(f,true);if(!r)return;AppSync.saveConfig(localStorage,r);$('#syncstat').textContent=syncText(sync.status());later();sync.syncNow('open');return}
  if(k==='tx')saveTx(f);else if(k==='ev')saveEv(f);else if(k==='rec')saveRec(f);else if(k==='goal')saveGoal(f);else if(k==='budgets')saveBudgets(f);
  else if(k==='acct'){const name=v('name').trim();if(!name)return ferr('Name the account.');put('accounts',{id:f.dataset.id,name,opening:num(v('opening'))});openSettings()}
  else if(k==='cat'){const name=v('name').trim();if(!name)return ferr('Name the category.');put('categories',{id:f.dataset.id,name,kind:v('kind'),color:v('color')||PAL[0]});openSettings()}
