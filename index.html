@@ -2,6 +2,8 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Budget calendar</title>
+<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#e9503f">
+<link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/maskable-512.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -532,6 +534,7 @@ addEventListener('hashchange',route);
  try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j)COLLS.forEach(c=>S[c]=j[c]||{})}catch(e){}
  try{const k=JSON.parse(localStorage.getItem(LT)||'null');if(k)COLLS.forEach(c=>T[c]=k[c]||{})}catch(e){}
  route();AppSync.requestPersistence();
+ if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
  if(sync.status().configured)await sync.syncNow('open');
  autopost();AppSync.attachLifecycle(sync);
 })();
